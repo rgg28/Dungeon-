@@ -113,11 +113,12 @@ jobs:
           "$RUNNER_TEMP/pillow-env/bin/python" --version
 
           "$RUNNER_TEMP/pillow-env/bin/python" -c \
-            "from PIL import Image; print('Pillow:', Image.__version__); print('Resampling:', Image.Resampling.NEAREST)"
+            "from PIL import Image; print('Pillow:', Image.__version__)"
 
       # --------------------------------------------------
       # 5. INSTALAR ANDROID SDK
-      # SIN ADB NI PLATFORM-TOOLS
+      # PLATFORM-TOOLS NECESARIO PARA GODOT
+      # NO SE EJECUTA ADB
       # --------------------------------------------------
 
       - name: Instalar Android SDK
@@ -160,11 +161,34 @@ jobs:
 
           "$SDKMANAGER" \
             --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
             "ndk;23.2.8568313"
 
-          echo "Android SDK instalado sin platform-tools."
+          if [ ! -d "$ANDROID_HOME/platform-tools" ]; then
+            echo "ERROR: Falta platform-tools."
+            exit 1
+          fi
+
+          if [ ! -x "$ANDROID_HOME/platform-tools/adb" ]; then
+            echo "ERROR: No se encontró adb."
+            exit 1
+          fi
+
+          if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
+            echo "ERROR: Falta Android API 34."
+            exit 1
+          fi
+
+          if [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
+            echo "ERROR: Faltan Android Build Tools."
+            exit 1
+          fi
+
+          echo "SDK Android instalado correctamente."
+          echo "ADB está disponible para la validación de Godot."
+          echo "No se ejecutará ni se conectará ningún dispositivo."
 
       # --------------------------------------------------
       # 6. CONFIGURAR NDK
@@ -246,7 +270,7 @@ jobs:
             exit 1
           fi
 
-          echo "Todos los recursos gráficos están disponibles."
+          echo "Recursos gráficos verificados."
 
       # --------------------------------------------------
       # 9. CONFIGURAR PROYECTO GODOT
@@ -384,6 +408,8 @@ jobs:
           export/android/android_sdk_path = "$ANDROID_HOME"
           EOF
 
+          echo "Rutas Android configuradas."
+
       # --------------------------------------------------
       # 13. CREAR PRESET ANDROID ARM64
       # --------------------------------------------------
@@ -430,14 +456,6 @@ jobs:
           architectures/x86=false
           architectures/x86_64=false
 
-          keystore/debug="$ANDROID_DEBUG_KEYSTORE"
-          keystore/debug_user="androiddebugkey"
-          keystore/debug_password="android"
-
-          keystore/release=""
-          keystore/release_user=""
-          keystore/release_password=""
-
           version/code=1
           version/name="1.0"
 
@@ -451,19 +469,26 @@ jobs:
           package/show_in_app_library=true
           package/show_as_launcher_app=false
 
+          keystore/debug="$ANDROID_DEBUG_KEYSTORE"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+
+          keystore/release=""
+          keystore/release_user=""
+          keystore/release_password=""
+
           screen/immersive_mode=true
           screen/support_small=true
           screen/support_normal=true
           screen/support_large=true
           screen/support_xlarge=true
-
           EOF
 
           echo "Verificando preset Android..."
 
           grep -E '^(name|platform|package/unique_name|version/code)=' export_presets.cfg
 
-          echo "Preset Android ARM64 creado correctamente."
+          echo "Preset Android ARM64 creado."
 
       # --------------------------------------------------
       # 14. IMPORTAR PROYECTO
@@ -475,8 +500,6 @@ jobs:
           set -euo pipefail
 
           mkdir -p build/android
-
-          echo "Importando proyecto..."
 
           "$GODOT_BIN" \
             --headless \
@@ -498,6 +521,14 @@ jobs:
           set -euo pipefail
 
           mkdir -p build/android
+
+          echo "Comprobando herramientas Android..."
+
+          test -d "$ANDROID_HOME/platform-tools"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -d "$ANDROID_HOME/platforms/android-34"
+          test -d "$ANDROID_HOME/build-tools/34.0.0"
+          test -d "$ANDROID_NDK_ROOT"
 
           echo "Exportando APK ARM64..."
 
@@ -549,32 +580,27 @@ jobs:
 
           RECOMPILAR EL JUEGO
           -------------------
-          1. Extraer este paquete.
+          1. Extraer el paquete.
           2. Instalar Godot 4.3.
           3. Instalar las plantillas Android de Godot 4.3.
           4. Instalar Java 17 y Android SDK.
-          5. Abrir project.godot.
-          6. Configurar las rutas Android en Godot.
-          7. Abrir Proyecto > Exportar.
-          8. Seleccionar Android y exportar.
+          5. Instalar platform-tools, Android API 34,
+             Build Tools 34.0.0 y NDK 23.2.
+          6. Abrir project.godot.
+          7. Configurar las rutas Android en Godot.
+          8. Abrir Proyecto > Exportar.
+          9. Seleccionar Android y exportar.
 
           RECURSOS
           --------
-          Los recursos gráficos generados están incluidos
-          en la carpeta assets/.
-
-          No es necesario ejecutar generate_assets.py
-          para recuperar los recursos incluidos.
-
-          Para regenerarlos voluntariamente:
-          python scripts/generate_assets.py
+          Los recursos generados están incluidos en assets/.
 
           CERTIFICADO
           -----------
-          El certificado de depuración de GitHub Actions
-          es temporal y no se incluye en este paquete.
-          Para recompilar en otra PC, Godot puede generar
-          o utilizar un certificado de depuración propio.
+          El certificado de GitHub Actions es temporal.
+          Para distribuir actualizaciones de una aplicación
+          instalada se debe conservar el mismo certificado
+          de firma entre versiones.
           EOF
 
       # --------------------------------------------------
@@ -591,19 +617,14 @@ jobs:
           zip -r "$SOURCE_ZIP" . \
             -x "./.git/*" \
             -x "./.godot/*" \
-            -x "./build/*" \
-            -x "./.github/*~"
+            -x "./build/*"
 
           if [ ! -s "$SOURCE_ZIP" ]; then
             echo "ERROR: No se pudo crear el ZIP."
             exit 1
           fi
 
-          echo "Verificando archivos del código fuente..."
-
-          unzip -l "$SOURCE_ZIP"
-
-          echo "Código fuente completo empaquetado:"
+          echo "Código fuente empaquetado:"
           ls -lh "$SOURCE_ZIP"
 
       # --------------------------------------------------
