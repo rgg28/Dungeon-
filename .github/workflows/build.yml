@@ -78,9 +78,11 @@ jobs:
 
           python3 -m venv "$RUNNER_TEMP/pillow-env"
 
-          "$RUNNER_TEMP/pillow-env/bin/python" -m pip install --upgrade pip Pillow
+          "$RUNNER_TEMP/pillow-env/bin/python" \
+            -m pip install --upgrade pip Pillow
 
-          echo "PYTHON_BIN=$RUNNER_TEMP/pillow-env/bin/python" >> "$GITHUB_ENV"
+          echo "PYTHON_BIN=$RUNNER_TEMP/pillow-env/bin/python" \
+            >> "$GITHUB_ENV"
 
           "$RUNNER_TEMP/pillow-env/bin/python" -c \
             "from PIL import Image; print('Pillow OK:', Image.__version__)"
@@ -140,23 +142,47 @@ jobs:
           echo "ANDROID_NDK_ROOT=$NDK_PATH" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
 
-      # 7. PREPARAR ESTRUCTURA
-      - name: 7. Preparar estructura del proyecto
+      # 7. VALIDAR ESTRUCTURA DEL PROYECTO
+      - name: 7. Validar estructura del proyecto
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p assets scenes scripts build/android build/source
+          mkdir -p assets scripts build/android build/source
 
-          test -f scripts/generate_assets.py || {
-            echo "ERROR: falta scripts/generate_assets.py"
+          test -s project.godot || {
+            echo "ERROR: falta project.godot en la raíz."
             exit 1
           }
 
-          test -f scripts/Main.gd || {
-            echo "ERROR: falta scripts/Main.gd"
+          test -s Main.tscn || {
+            echo "ERROR: falta Main.tscn en la raíz."
             exit 1
           }
+
+          test -s scripts/Main.gd || {
+            echo "ERROR: falta scripts/Main.gd."
+            exit 1
+          }
+
+          test -s scripts/generate_assets.py || {
+            echo "ERROR: falta scripts/generate_assets.py."
+            exit 1
+          }
+
+          grep -Fq 'run/main_scene="res://Main.tscn"' project.godot || {
+            echo "ERROR: project.godot no apunta a res://Main.tscn."
+            exit 1
+          }
+
+          grep -Fq \
+            'textures/vram_compression/import_etc2_astc=true' \
+            project.godot || {
+              echo "ERROR: ETC2/ASTC no está habilitado."
+              exit 1
+            }
+
+          echo "Estructura del proyecto validada."
 
       # 8. GENERAR Y VALIDAR RECURSOS
       - name: 8. Generar recursos gráficos
@@ -183,58 +209,40 @@ jobs:
           done
 
           test -s icon.png || {
-            echo "ERROR: no se generó icon.png"
+            echo "ERROR: generate_assets.py no generó icon.png"
             exit 1
           }
 
-      # 9. CREAR CONFIGURACION GODOT SI NO EXISTE
-      - name: 9. Crear configuración Godot si no existe
+          echo "Recursos gráficos generados correctamente."
+
+      # 9. VALIDAR CONFIGURACIÓN GODOT EXISTENTE
+      - name: 9. Validar configuración Godot
         shell: bash
         run: |
           set -euo pipefail
 
-          if [ ! -f project.godot ]; then
-            cat > project.godot <<'PROJECT_EOF'
-          ; Engine configuration file.
-          config_version=5
-
-          [application]
-          config/name="Pixel Coop Dungeon"
-          run/main_scene="res://scenes/Main.tscn"
-          config/icon="res://icon.png"
-
-          [display]
-          window/size/viewport_width=960
-          window/size/viewport_height=540
-          window/size/window_width_override=960
-          window/size/window_height_override=540
-          window/stretch/mode="canvas_items"
-
-          [rendering]
-          renderer/rendering_method="gl_compatibility"
-          renderer/rendering_method.mobile="gl_compatibility"
-          textures/default_filters/use_nearest_mipmap_filter=false
-          textures/default_filters/texture_filter=0
-          PROJECT_EOF
-          else
-            echo "Se conserva project.godot existente."
-          fi
-
-          if [ ! -f scenes/Main.tscn ]; then
-            cat > scenes/Main.tscn <<'SCENE_EOF'
-          [gd_scene load_steps=2 format=3]
-
-          [ext_resource type="Script" path="res://scripts/Main.gd" id="1_main"]
-
-          [node name="Main" type="Node2D"]
-          script = ExtResource("1_main")
-          SCENE_EOF
-          else
-            echo "Se conserva scenes/Main.tscn existente."
-          fi
+          echo "Validando archivos permanentes del proyecto..."
 
           test -s project.godot
-          test -s scenes/Main.tscn
+          test -s Main.tscn
+          test -s scripts/Main.gd
+          test -s icon.png
+          test -s export_presets.cfg
+
+          grep -Fq \
+            'run/main_scene="res://Main.tscn"' \
+            project.godot
+
+          grep -Fq \
+            'textures/vram_compression/import_etc2_astc=true' \
+            project.godot
+
+          grep -Fq \
+            'name="Android"' \
+            export_presets.cfg
+
+          echo "No se generarán ni modificarán escenas o configuración."
+          echo "Archivos Godot validados."
 
       # 10. DESCARGAR GODOT 4.3
       - name: 10. Descargar Godot 4.3
@@ -250,7 +258,8 @@ jobs:
 
           unzip -q "$RUNNER_TEMP/godot.zip" -d "$HOME/godot"
 
-          GODOT_BIN="$(find "$HOME/godot" -type f -name 'Godot_v4.3*' | head -n 1)"
+          GODOT_BIN="$(find "$HOME/godot" \
+            -type f -name 'Godot_v4.3*' | head -n 1)"
 
           test -n "$GODOT_BIN"
 
@@ -337,10 +346,11 @@ jobs:
             exit 1
           }
 
-          grep -Fq 'package/unique_name="com.pixelcoop.dungeon"' "$PRESET" || {
-            echo "ERROR: package/unique_name incorrecto."
-            exit 1
-          }
+          grep -Fq \
+            'package/unique_name="com.pixelcoop.dungeon"' "$PRESET" || {
+              echo "ERROR: package/unique_name incorrecto."
+              exit 1
+            }
 
           grep -Fq 'architectures/arm64-v8a=true' "$PRESET" || {
             echo "ERROR: ARM64 no está habilitado."
@@ -376,7 +386,7 @@ jobs:
             --quit \
             2>&1 | tee build/android/godot-import.log
 
-      # 15. DIAGNOSTICO COMPLETO
+      # 15. DIAGNÓSTICO COMPLETO
       - name: 15. Diagnosticar configuración Android
         if: always()
         shell: bash
@@ -434,17 +444,27 @@ jobs:
               2>&1 || true
 
             echo
+            echo "========== PROJECT.GODOT =========="
+
+            cat project.godot 2>&1 || true
+
+            echo
+            echo "========== MAIN.TSCN =========="
+
+            cat Main.tscn 2>&1 || true
+
+            echo
             echo "========== EXPORT PRESET =========="
 
             cat export_presets.cfg 2>&1 || true
 
             echo
-            echo "========== LOG DE IMPORTACION =========="
+            echo "========== LOG DE IMPORTACIÓN =========="
 
             cat build/android/godot-import.log 2>&1 || true
 
             echo
-            echo "========== VALIDACION GODOT =========="
+            echo "========== VALIDACIÓN GODOT =========="
           } > build/android/diagnostico-godot.log
 
           set +e
@@ -540,7 +560,7 @@ jobs:
           se debe conservar un certificado de firma permanente.
           BUILD_EOF
 
-      # 18. RESTAURAR MARCADOR Y EMPAQUETAR CODIGO FUENTE
+      # 18. RESTAURAR MARCADOR Y EMPAQUETAR CÓDIGO FUENTE
       - name: 18. Empaquetar código fuente completo
         if: always()
         shell: bash
@@ -555,7 +575,9 @@ jobs:
               "$PRESET"
           fi
 
-          if [ -f project.godot ] && [ -f export_presets.cfg ]; then
+          if [ -f project.godot ] && [ -f Main.tscn ] \
+            && [ -f export_presets.cfg ]; then
+
             SOURCE_ZIP="$GITHUB_WORKSPACE/build/source/PixelCoopDungeon-Full-Source.zip"
 
             mkdir -p build/source
@@ -582,7 +604,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      # 20. PUBLICAR CODIGO FUENTE Y LOGS
+      # 20. PUBLICAR CÓDIGO FUENTE Y LOGS
       - name: 20. Publicar código fuente y registros
         if: always()
         uses: actions/upload-artifact@v4
