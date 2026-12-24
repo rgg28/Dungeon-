@@ -117,6 +117,7 @@ jobs:
 
       # --------------------------------------------------
       # 5. INSTALAR ANDROID SDK
+      # SIN ADB NI PLATFORM-TOOLS
       # --------------------------------------------------
 
       - name: Instalar Android SDK
@@ -148,7 +149,6 @@ jobs:
           fi
 
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
           "$SDKMANAGER" \
             --sdk_root="$ANDROID_HOME" \
@@ -160,11 +160,11 @@ jobs:
 
           "$SDKMANAGER" \
             --sdk_root="$ANDROID_HOME" \
-            "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
-            "cmake;3.10.2.4988404" \
             "ndk;23.2.8568313"
+
+          echo "Android SDK instalado sin platform-tools."
 
       # --------------------------------------------------
       # 6. CONFIGURAR NDK
@@ -184,6 +184,8 @@ jobs:
 
           echo "ANDROID_NDK_ROOT=$NDK_PATH" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+
+          echo "NDK configurado correctamente."
 
       # --------------------------------------------------
       # 7. PREPARAR PROYECTO
@@ -361,6 +363,8 @@ jobs:
             exit 1
           fi
 
+          echo "Plantillas Android instaladas correctamente."
+
       # --------------------------------------------------
       # 12. CONFIGURAR ANDROID EN GODOT
       # --------------------------------------------------
@@ -400,16 +404,19 @@ jobs:
           name="Android"
           platform="Android"
           runnable=true
+          advanced_options=false
           dedicated_server=false
           custom_features=""
           export_filter="all_resources"
           include_filter=""
           exclude_filter=""
           export_path="build/android/PixelCoopDungeon.apk"
+          patches=PackedStringArray()
           encryption_include_filters=""
           encryption_exclude_filters=""
           encrypt_pck=false
           encrypt_directory=false
+          script_export_mode=2
 
           [preset.0.options]
 
@@ -420,9 +427,9 @@ jobs:
 
           architectures/armeabi-v7a=false
           architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
 
-          package/unique_name="com.pixelcoop.dungeon"
-          
           keystore/debug="$ANDROID_DEBUG_KEYSTORE"
           keystore/debug_user="androiddebugkey"
           keystore/debug_password="android"
@@ -430,9 +437,33 @@ jobs:
           keystore/release=""
           keystore/release_user=""
           keystore/release_password=""
+
+          version/code=1
+          version/name="1.0"
+
+          package/unique_name="com.pixelcoop.dungeon"
+          package/name="Pixel Coop Dungeon"
+          package/signed=true
+          package/app_category=2
+          package/retain_data_on_uninstall=false
+          package/exclude_from_recents=false
+          package/show_in_android_tv=false
+          package/show_in_app_library=true
+          package/show_as_launcher_app=false
+
+          screen/immersive_mode=true
+          screen/support_small=true
+          screen/support_normal=true
+          screen/support_large=true
+          screen/support_xlarge=true
+
           EOF
 
-          echo "Preset Android configurado."
+          echo "Verificando preset Android..."
+
+          grep -E '^(name|platform|package/unique_name|version/code)=' export_presets.cfg
+
+          echo "Preset Android ARM64 creado correctamente."
 
       # --------------------------------------------------
       # 14. IMPORTAR PROYECTO
@@ -443,11 +474,19 @@ jobs:
         run: |
           set -euo pipefail
 
+          mkdir -p build/android
+
+          echo "Importando proyecto..."
+
           "$GODOT_BIN" \
             --headless \
             --editor \
             --path "$GITHUB_WORKSPACE" \
-            --quit
+            --verbose \
+            --quit \
+            2>&1 | tee build/android/godot-import.log
+
+          echo "Importación finalizada."
 
       # --------------------------------------------------
       # 15. EXPORTAR APK
@@ -458,13 +497,18 @@ jobs:
         run: |
           set -euo pipefail
 
+          mkdir -p build/android
+
+          echo "Exportando APK ARM64..."
+
           "$GODOT_BIN" \
             --headless \
             --path "$GITHUB_WORKSPACE" \
             --verbose \
             --export-debug \
             "Android" \
-            "build/android/PixelCoopDungeon.apk"
+            "build/android/PixelCoopDungeon.apk" \
+            2>&1 | tee build/android/godot-export.log
 
           if [ ! -s build/android/PixelCoopDungeon.apk ]; then
             echo "ERROR: No se generó el APK."
