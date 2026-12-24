@@ -1,0 +1,118 @@
+name: Build Pixel Coop Dungeon Android
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: "4.3"
+      EXPORT_NAME: "PixelDungeonCoop"
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openjdk-17-jdk python3-pil wget unzip
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar plataformas Android
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Descargar Godot Engine y Export Templates
+        run: |
+          wget -q https://github.com{GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          unzip -q Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
+          chmod +x /usr/local/bin/godot
+
+          wget -q https://github.com{GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          mkdir -p ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          unzip -q Godot_v${GODOT_VERSION}-stable_export_templates.tpz -d temp_templates
+          mv temp_templates/templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable/
+
+      - name: Generar Assets Pixel Art
+        run: |
+          mkdir -p assets scenes build
+          python3 generate_assets.py
+
+      - name: Configurar Proyecto Godot y Escena Principal
+        run: |
+          cat << 'EOF' > project.godot
+          config_version=5
+
+          [application]
+          config/name="PixelDungeonCoop"
+          run/main_scene="res://scenes/Main.tscn"
+          config/features=PackedStringArray("4.3", "Mobile")
+          config/icon="res://icon.png"
+
+          [display]
+          window/size/viewport_width=720
+          window/size/viewport_height=1280
+          window/handheld/orientation=1
+          window/stretch/mode="canvas_items"
+          window/stretch/aspect="expand"
+
+          [input_devices]
+          pointing/emulate_touch_from_mouse=true
+
+          [rendering]
+          textures/canvas_textures/default_texture_filter=0
+          renderer/rendering_method="mobile"
+          EOF
+
+          cat << 'EOF' > scenes/Main.tscn
+          [gd_scene load_steps=2 format=3]
+
+          [ext_resource type="Script" path="res://scripts/Main.gd" id="1_main"]
+
+          [node name="Main" type="Node2D"]
+          script = ExtResource("1_main")
+          EOF
+
+      - name: Configurar Exportación Android y Keystore
+        run: |
+          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+          cat << 'EOF' > export_presets.cfg
+          [preset.0]
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          export_filter="all_resources"
+          export_path="build/PixelDungeonCoop.apk"
+
+          [preset.0.options]
+          custom_template/use_custom_build=false
+          gradle_build/use_gradle_build=false
+          package/unique_name="com.pixeldungeon.coop"
+          package/name="PixelDungeonCoop"
+          screen/orientation=1
+          architectures/arm64-v8a=true
+          keystore/debug="debug.keystore"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          permissions/internet=true
+          permissions/access_network_state=true
+          EOF
+
+      - name: Compilar APK
+        run: |
+          godot --headless --import --quit
+          godot --headless --export-debug "Android" build/${EXPORT_NAME}.apk
+
+      - name: Subir APK Compilado
+        uses: actions/upload-artifact@v4
+        with:
+          name: PixelDungeonCoop-Android-APK
+          path: build/*.apk
