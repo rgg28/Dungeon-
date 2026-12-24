@@ -37,9 +37,10 @@ jobs:
             zip \
             curl
 
-      # Instalación manual del SDK para evitar el paquete obsoleto "tools".
       - name: Instalar Android Command Line Tools
         run: |
+          set -e
+
           mkdir -p "$ANDROID_HOME/cmdline-tools"
 
           wget -q \
@@ -59,24 +60,21 @@ jobs:
         run: |
           set -e
 
-          sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
 
           sdkmanager --sdk_root="$ANDROID_HOME" --install \
             "platform-tools" \
             "platforms;android-34" \
-            "build-tools;34.0.0"
+            "build-tools;34.0.0" \
+            "cmdline-tools;latest" \
+            "cmake;3.10.2.4988404" \
+            "ndk;23.2.8568313"
 
-      - name: Configurar rutas Android para Godot
+      - name: Configurar entorno Android
         run: |
-          mkdir -p ~/.config/godot
-
-          cat << EOF > ~/.config/godot/editor_settings-4.tres
-          [gd_resource type="EditorSettings" format=3]
-
-          [resource]
-          export/android/android_sdk_path = "$ANDROID_HOME"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          EOF
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
 
       - name: Descargar Godot Engine
         run: |
@@ -85,7 +83,7 @@ jobs:
           GODOT_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
 
           wget -q "$GODOT_URL" -O /tmp/godot.zip
-
+          mkdir -p /tmp/godot
           unzip -q /tmp/godot.zip -d /tmp/godot
 
           sudo mv \
@@ -96,7 +94,7 @@ jobs:
 
           godot --version
 
-      - name: Descargar plantillas de exportación Godot
+      - name: Descargar plantillas Godot
         run: |
           set -e
 
@@ -104,10 +102,13 @@ jobs:
 
           wget -q "$TEMPLATE_URL" -O /tmp/godot_templates.tpz
 
-          mkdir -p ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
 
-          unzip -q /tmp/godot_templates.tpz \
-            -d ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          mkdir -p "$TEMPLATE_DIR"
+
+          unzip -q /tmp/godot_templates.tpz -d /tmp/godot_templates
+
+          cp -a /tmp/godot_templates/templates/. "$TEMPLATE_DIR/"
 
       - name: Generar Assets Pixel Art
         run: |
@@ -115,7 +116,28 @@ jobs:
 
           mkdir -p assets scenes scripts build
 
-          python3 generate_assets.py
+          if [ ! -f scripts/generate_assets.py ]; then
+            echo "ERROR: Falta scripts/generate_assets.py"
+            exit 1
+          fi
+
+          python3 scripts/generate_assets.py
+
+          echo "Assets generados:"
+          find assets -maxdepth 2 -type f
+
+      - name: Verificar archivos del proyecto
+        run: |
+          set -e
+
+          test -f project.godot || echo "Se creará project.godot"
+
+          test -f scripts/Main.gd || {
+            echo "ERROR: Falta scripts/Main.gd"
+            exit 1
+          }
+
+          echo "Main.gd encontrado correctamente"
 
       - name: Configurar Proyecto Godot
         run: |
@@ -154,13 +176,10 @@ jobs:
           script = ExtResource("1_main")
           EOF
 
-          test -f scripts/Main.gd || {
-            echo "ERROR: Falta scripts/Main.gd"
-            exit 1
-          }
-
       - name: Configurar Keystore Android
         run: |
+          set -e
+
           keytool -genkeypair -v \
             -keystore debug.keystore \
             -storepass android \
@@ -202,9 +221,27 @@ jobs:
           permissions/access_network_state=true
           EOF
 
+      - name: Configurar SDK en Godot
+        run: |
+          mkdir -p ~/.config/godot
+
+          cat << EOF > ~/.config/godot/editor_settings-4.tres
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+
       - name: Importar Proyecto Godot
         run: |
-          godot --headless --editor --path . --import --quit
+          set -e
+
+          godot --headless \
+            --editor \
+            --path . \
+            --import \
+            --quit
 
       - name: Compilar APK Android ARM64
         run: |
@@ -214,12 +251,13 @@ jobs:
 
           godot --headless \
             --path . \
-            --export-debug "Android" \
+            --export-debug \
+            "Android" \
             "build/${EXPORT_NAME}.apk"
 
-          test -f "build/${EXPORT_NAME}.apk"
+          test -s "build/${EXPORT_NAME}.apk"
 
-          echo "APK generado correctamente:"
+          echo "APK generado correctamente"
           ls -lh "build/${EXPORT_NAME}.apk"
 
       - name: Subir APK Compilado
