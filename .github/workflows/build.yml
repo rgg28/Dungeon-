@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   build-android:
-    name: Compilar juego y guardar código fuente
+    name: Compilar APK y guardar código fuente
     runs-on: ubuntu-22.04
 
     env:
@@ -31,8 +31,17 @@ jobs:
       ANDROID_NDK_VERSION: "23.2.8568313"
 
     steps:
+
+      # --------------------------------------------------
+      # 1. DESCARGAR REPOSITORIO
+      # --------------------------------------------------
+
       - name: Descargar repositorio
         uses: actions/checkout@v4
+
+      # --------------------------------------------------
+      # 2. JAVA 17
+      # --------------------------------------------------
 
       - name: Instalar Java 17
         uses: actions/setup-java@v4
@@ -40,12 +49,48 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # --------------------------------------------------
+      # 3. GENERAR CERTIFICADO ANDROID
+      # --------------------------------------------------
+
+      - name: Generar Android Debug Keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          KEYSTORE="$RUNNER_TEMP/debug.keystore"
+
+          keytool -genkeypair \
+            -v \
+            -keystore "$KEYSTORE" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          if [ ! -s "$KEYSTORE" ]; then
+            echo "ERROR: No se pudo generar el Debug Keystore."
+            exit 1
+          fi
+
+          echo "ANDROID_DEBUG_KEYSTORE=$KEYSTORE" >> "$GITHUB_ENV"
+
+          echo "Certificado Android generado correctamente."
+
+      # --------------------------------------------------
+      # 4. DEPENDENCIAS LINUX Y PILLOW
+      # --------------------------------------------------
+
       - name: Instalar dependencias Linux
         shell: bash
         run: |
           set -euo pipefail
 
           sudo apt-get update
+
           sudo apt-get install -y \
             wget \
             unzip \
@@ -57,14 +102,22 @@ jobs:
 
           python3 -m venv "$RUNNER_TEMP/pillow-env"
 
-          "$RUNNER_TEMP/pillow-env/bin/python" -m pip install --upgrade pip
-          "$RUNNER_TEMP/pillow-env/bin/python" -m pip install --upgrade Pillow
+          "$RUNNER_TEMP/pillow-env/bin/python" \
+            -m pip install --upgrade pip
+
+          "$RUNNER_TEMP/pillow-env/bin/python" \
+            -m pip install --upgrade Pillow
 
           echo "PYTHON_BIN=$RUNNER_TEMP/pillow-env/bin/python" >> "$GITHUB_ENV"
 
           "$RUNNER_TEMP/pillow-env/bin/python" --version
+
           "$RUNNER_TEMP/pillow-env/bin/python" -c \
             "from PIL import Image; print('Pillow:', Image.__version__); print('Resampling:', Image.Resampling.NEAREST)"
+
+      # --------------------------------------------------
+      # 5. INSTALAR ANDROID SDK
+      # --------------------------------------------------
 
       - name: Instalar Android SDK
         shell: bash
@@ -78,7 +131,9 @@ jobs:
             -O /tmp/android-tools.zip
 
           mkdir -p /tmp/android-tools
-          unzip -q /tmp/android-tools.zip -d /tmp/android-tools
+
+          unzip -q /tmp/android-tools.zip \
+            -d /tmp/android-tools
 
           rm -rf "$ANDROID_HOME/cmdline-tools/latest"
 
@@ -95,7 +150,9 @@ jobs:
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --version
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --version
 
           yes | "$SDKMANAGER" \
             --sdk_root="$ANDROID_HOME" \
@@ -109,7 +166,12 @@ jobs:
             "cmake;3.10.2.4988404" \
             "ndk;23.2.8568313"
 
+      # --------------------------------------------------
+      # 6. CONFIGURAR NDK
+      # --------------------------------------------------
+
       - name: Configurar Android NDK
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -123,7 +185,12 @@ jobs:
           echo "ANDROID_NDK_ROOT=$NDK_PATH" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
 
+      # --------------------------------------------------
+      # 7. PREPARAR PROYECTO
+      # --------------------------------------------------
+
       - name: Preparar estructura del proyecto
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -143,13 +210,18 @@ jobs:
             exit 1
           fi
 
+      # --------------------------------------------------
+      # 8. GENERAR RECURSOS GRÁFICOS
+      # --------------------------------------------------
+
       - name: Generar recursos del juego
+        shell: bash
         run: |
           set -euo pipefail
 
           "$PYTHON_BIN" scripts/generate_assets.py
 
-          echo "Verificando recursos generados..."
+          echo "Verificando recursos..."
 
           for file in \
             player_local.png \
@@ -172,9 +244,14 @@ jobs:
             exit 1
           fi
 
-          echo "Todos los recursos están disponibles."
+          echo "Todos los recursos gráficos están disponibles."
+
+      # --------------------------------------------------
+      # 9. CONFIGURAR PROYECTO GODOT
+      # --------------------------------------------------
 
       - name: Crear configuración Godot si no existe
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -214,7 +291,12 @@ jobs:
           EOF
           fi
 
+      # --------------------------------------------------
+      # 10. DESCARGAR GODOT
+      # --------------------------------------------------
+
       - name: Descargar Godot 4.3
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -223,7 +305,9 @@ jobs:
             -O /tmp/godot.zip
 
           mkdir -p "$HOME/godot"
-          unzip -q /tmp/godot.zip -d "$HOME/godot"
+
+          unzip -q /tmp/godot.zip \
+            -d "$HOME/godot"
 
           GODOT_BIN="$(find "$HOME/godot" -type f -name 'Godot_v4.3*' | head -n 1)"
 
@@ -233,9 +317,17 @@ jobs:
           fi
 
           chmod +x "$GODOT_BIN"
+
           echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
 
+          "$GODOT_BIN" --version
+
+      # --------------------------------------------------
+      # 11. PLANTILLAS DE EXPORTACIÓN
+      # --------------------------------------------------
+
       - name: Instalar plantillas de exportación Godot
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -246,7 +338,9 @@ jobs:
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
 
           mkdir -p "$TEMPLATE_DIR"
-          unzip -q /tmp/godot-templates.tpz -d /tmp/godot-templates
+
+          unzip -q /tmp/godot-templates.tpz \
+            -d /tmp/godot-templates
 
           TEMPLATE_SOURCE="$(find /tmp/godot-templates -type f -name 'android_debug.apk' -printf '%h\n' | head -n 1)"
 
@@ -257,10 +351,22 @@ jobs:
 
           cp -a "$TEMPLATE_SOURCE"/. "$TEMPLATE_DIR"/
 
-          test -s "$TEMPLATE_DIR/android_debug.apk"
-          test -s "$TEMPLATE_DIR/android_release.apk"
+          if [ ! -s "$TEMPLATE_DIR/android_debug.apk" ]; then
+            echo "ERROR: Falta android_debug.apk."
+            exit 1
+          fi
+
+          if [ ! -s "$TEMPLATE_DIR/android_release.apk" ]; then
+            echo "ERROR: Falta android_release.apk."
+            exit 1
+          fi
+
+      # --------------------------------------------------
+      # 12. CONFIGURAR ANDROID EN GODOT
+      # --------------------------------------------------
 
       - name: Configurar rutas Android en Godot
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -274,11 +380,21 @@ jobs:
           export/android/android_sdk_path = "$ANDROID_HOME"
           EOF
 
+      # --------------------------------------------------
+      # 13. CREAR PRESET ANDROID ARM64
+      # --------------------------------------------------
+
       - name: Crear preset Android ARM64
+        shell: bash
         run: |
           set -euo pipefail
 
-          cat > export_presets.cfg <<'EOF'
+          if [ ! -s "$ANDROID_DEBUG_KEYSTORE" ]; then
+            echo "ERROR: No existe el certificado Android."
+            exit 1
+          fi
+
+          cat > export_presets.cfg <<EOF
           [preset.0]
 
           name="Android"
@@ -305,7 +421,7 @@ jobs:
           architectures/armeabi-v7a=false
           architectures/arm64-v8a=true
 
-          keystore/debug=""
+          keystore/debug="$ANDROID_DEBUG_KEYSTORE"
           keystore/debug_user="androiddebugkey"
           keystore/debug_password="android"
 
@@ -314,7 +430,14 @@ jobs:
           keystore/release_password=""
           EOF
 
+          echo "Preset Android configurado."
+
+      # --------------------------------------------------
+      # 14. IMPORTAR PROYECTO
+      # --------------------------------------------------
+
       - name: Importar proyecto Godot
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -324,7 +447,12 @@ jobs:
             --path "$GITHUB_WORKSPACE" \
             --quit
 
+      # --------------------------------------------------
+      # 15. EXPORTAR APK
+      # --------------------------------------------------
+
       - name: Exportar APK Android ARM64
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -341,9 +469,15 @@ jobs:
             exit 1
           fi
 
+          echo "APK generado correctamente:"
           ls -lh build/android/PixelCoopDungeon.apk
 
+      # --------------------------------------------------
+      # 16. INSTRUCCIONES DE RECOMPILACIÓN
+      # --------------------------------------------------
+
       - name: Crear instrucciones de recompilación
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -351,42 +485,58 @@ jobs:
           PIXEL COOP DUNGEON
           ==================
 
-          Motor:
+          MOTOR
           Godot 4.3
 
-          Plataforma:
+          PLATAFORMA
           Android ARM64 (arm64-v8a)
 
-          CONTENIDO DEL PROYECTO
-          ----------------------
-          scripts/              Scripts del juego
-          scenes/               Escenas de Godot
-          assets/               Recursos gráficos generados
-          icon.png              Icono del proyecto
-          project.godot         Configuración del proyecto
-          export_presets.cfg    Configuración de exportación Android
-          .github/workflows/    Workflow de compilación
+          ARCHIVOS INCLUIDOS
+          -----------------
+          scripts/              Código GDScript
+          scenes/               Escenas
+          assets/               Recursos gráficos
+          icon.png              Icono del juego
+          project.godot         Configuración Godot
+          export_presets.cfg    Configuración Android
+          .github/workflows/    Automatización CI
 
-          RECOMPILAR
-          ----------
-          1. Extraer el ZIP.
-          2. Abrir project.godot con Godot 4.3.
-          3. Instalar las plantillas de exportación Android 4.3.
-          4. Configurar Java 17 y Android SDK en Godot.
-          5. Abrir Proyecto > Exportar.
-          6. Seleccionar Android y exportar.
+          RECOMPILAR EL JUEGO
+          -------------------
+          1. Extraer este paquete.
+          2. Instalar Godot 4.3.
+          3. Instalar las plantillas Android de Godot 4.3.
+          4. Instalar Java 17 y Android SDK.
+          5. Abrir project.godot.
+          6. Configurar las rutas Android en Godot.
+          7. Abrir Proyecto > Exportar.
+          8. Seleccionar Android y exportar.
 
-          IMPORTANTE
-          ----------
-          Los recursos gráficos ya están incluidos en assets/.
-          No es necesario ejecutar scripts/generate_assets.py
-          para recuperar los recursos incluidos en este paquete.
+          RECURSOS
+          --------
+          Los recursos gráficos generados están incluidos
+          en la carpeta assets/.
 
-          Si modificas el generador o quieres regenerar las imágenes,
-          ejecuta scripts/generate_assets.py con Pillow instalado.
+          No es necesario ejecutar generate_assets.py
+          para recuperar los recursos incluidos.
+
+          Para regenerarlos voluntariamente:
+          python scripts/generate_assets.py
+
+          CERTIFICADO
+          -----------
+          El certificado de depuración de GitHub Actions
+          es temporal y no se incluye en este paquete.
+          Para recompilar en otra PC, Godot puede generar
+          o utilizar un certificado de depuración propio.
           EOF
 
+      # --------------------------------------------------
+      # 17. EMPAQUETAR CÓDIGO FUENTE COMPLETO
+      # --------------------------------------------------
+
       - name: Empaquetar código fuente completo
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -396,18 +546,23 @@ jobs:
             -x "./.git/*" \
             -x "./.godot/*" \
             -x "./build/*" \
-            -x "./.github/*/*~"
+            -x "./.github/*~"
 
           if [ ! -s "$SOURCE_ZIP" ]; then
-            echo "ERROR: No se pudo crear el paquete de código fuente."
+            echo "ERROR: No se pudo crear el ZIP."
             exit 1
           fi
 
-          echo "Código fuente empaquetado:"
+          echo "Verificando archivos del código fuente..."
+
+          unzip -l "$SOURCE_ZIP"
+
+          echo "Código fuente completo empaquetado:"
           ls -lh "$SOURCE_ZIP"
 
-          echo "Contenido del paquete:"
-          unzip -l "$SOURCE_ZIP"
+      # --------------------------------------------------
+      # 18. PUBLICAR APK
+      # --------------------------------------------------
 
       - name: Publicar APK Android ARM64
         uses: actions/upload-artifact@v4
@@ -416,6 +571,10 @@ jobs:
           path: build/android/PixelCoopDungeon.apk
           if-no-files-found: error
           retention-days: 90
+
+      # --------------------------------------------------
+      # 19. PUBLICAR CÓDIGO FUENTE
+      # --------------------------------------------------
 
       - name: Publicar código fuente completo
         uses: actions/upload-artifact@v4
