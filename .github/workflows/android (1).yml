@@ -1,0 +1,396 @@
+name: Compilar Pixel Coop Dungeon Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '**.gd'
+      - '**.tscn'
+      - '**.tres'
+      - '**.godot'
+      - 'scripts/**'
+      - 'assets/**'
+      - 'project.godot'
+      - 'export_presets.cfg'
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Compilar APK y guardar código fuente
+    runs-on: ubuntu-22.04
+    env:
+      GODOT_VERSION: '4.3'
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
+      ANDROID_NDK_VERSION: '23.2.8568313'
+
+    steps:
+      # 1. DESCARGAR REPOSITORIO
+      - name: 1. Descargar repositorio
+        uses: actions/checkout@v4
+
+      # 2. JAVA 17
+      - name: 2. Instalar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 3. GENERAR CERTIFICADO DE DEPURACION
+      - name: 3. Generar Android Debug Keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYSTORE="$RUNNER_TEMP/debug.keystore"
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          test -s "$KEYSTORE"
+          echo "ANDROID_DEBUG_KEYSTORE=$KEYSTORE" >> "$GITHUB_ENV"
+
+      # 4. DEPENDENCIAS LINUX Y PILLOW
+      - name: 4. Instalar dependencias Linux y Pillow
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y wget unzip zip python3 python3-pip python3-venv ca-certificates
+          python3 -m venv "$RUNNER_TEMP/pillow-env"
+          "$RUNNER_TEMP/pillow-env/bin/python" -m pip install --upgrade pip Pillow
+          echo "PYTHON_BIN=$RUNNER_TEMP/pillow-env/bin/python" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/pillow-env/bin/python" -c "from PIL import Image; print('Pillow OK:', Image.__version__)"
+
+      # 5. ANDROID SDK: platform-tools ES REQUERIDO POR LA VALIDACION DE GODOT.
+      # No se ejecuta adb ni se conecta ningun dispositivo.
+      - name: 5. Instalar Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/android-tools.zip
+          mkdir -p /tmp/android-tools
+          unzip -q /tmp/android-tools.zip -d /tmp/android-tools
+          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+          mv /tmp/android-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/tmp/android-licenses.log 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            'platform-tools' \
+            'platforms;android-34' \
+            'build-tools;34.0.0' \
+            'ndk;23.2.8568313'
+          test -d "$ANDROID_HOME/platform-tools"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -d "$ANDROID_HOME/platforms/android-34"
+          test -d "$ANDROID_HOME/build-tools/34.0.0"
+          echo "SDK listo. adb queda instalado pero no se ejecuta."
+
+      # 6. CONFIGURAR NDK
+      - name: 6. Configurar Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_PATH="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          test -d "$NDK_PATH"
+          echo "ANDROID_NDK_ROOT=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+
+      # 7. PREPARAR ESTRUCTURA
+      - name: 7. Preparar estructura del proyecto
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets scenes scripts build/android build/source
+          test -f scripts/generate_assets.py || { echo 'ERROR: falta scripts/generate_assets.py'; exit 1; }
+          test -f scripts/Main.gd || { echo 'ERROR: falta scripts/Main.gd'; exit 1; }
+
+      # 8. GENERAR Y VALIDAR RECURSOS
+      - name: 8. Generar recursos gráficos
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PYTHON_BIN" scripts/generate_assets.py
+          for file in player_local.png player_coop.png enemy_skeleton.png enemy_slime.png chest.png sword.png floor.png wall.png; do
+            test -s "assets/$file" || { echo "ERROR: falta assets/$file"; exit 1; }
+          done
+          test -s icon.png || { echo 'ERROR: no se generó icon.png'; exit 1; }
+
+      # 9. CREAR project.godot Y Main.tscn SOLO SI NO EXISTEN.
+      # Si ya existen, se conservan sin sobrescribir configuraciones del usuario.
+      - name: 9. Crear configuración Godot si no existe
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f project.godot ]; then
+            echo 'Generando project.godot porque no existe...'
+            cat > project.godot <<'PROJECT_EOF'
+          ; Engine configuration file.
+          config_version=5
+
+          [application]
+          config/name="Pixel Coop Dungeon"
+          run/main_scene="res://scenes/Main.tscn"
+          config/icon="res://icon.png"
+
+          [display]
+          window/size/viewport_width=960
+          window/size/viewport_height=540
+          window/size/window_width_override=960
+          window/size/window_height_override=540
+          window/stretch/mode="canvas_items"
+
+          [rendering]
+          renderer/rendering_method="gl_compatibility"
+          renderer/rendering_method.mobile="gl_compatibility"
+          textures/default_filters/use_nearest_mipmap_filter=false
+          textures/default_filters/texture_filter=0
+          PROJECT_EOF
+          else
+            echo 'Se conserva project.godot existente.'
+          fi
+          if [ ! -f scenes/Main.tscn ]; then
+            echo 'Generando scenes/Main.tscn porque no existe...'
+            cat > scenes/Main.tscn <<'SCENE_EOF'
+          [gd_scene load_steps=2 format=3]
+
+          [ext_resource type="Script" path="res://scripts/Main.gd" id="1_main"]
+
+          [node name="Main" type="Node2D"]
+          script = ExtResource("1_main")
+          SCENE_EOF
+          else
+            echo 'Se conserva scenes/Main.tscn existente.'
+          fi
+          test -s project.godot
+          test -s scenes/Main.tscn
+
+      # 10. DESCARGAR GODOT 4.3
+      - name: 10. Descargar Godot 4.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip -O /tmp/godot.zip
+          mkdir -p "$HOME/godot"
+          unzip -q /tmp/godot.zip -d "$HOME/godot"
+          GODOT_BIN="$(find "$HOME/godot" -type f -name 'Godot_v4.3*' | head -n 1)"
+          test -n "$GODOT_BIN"
+          chmod +x "$GODOT_BIN"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+          "$GODOT_BIN" --version
+
+      # 11. PLANTILLAS DE EXPORTACION
+      - name: 11. Instalar plantillas de exportación Godot
+        shell: bash
+        run: |
+          set -euo pipefail
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz -O /tmp/godot-templates.tpz
+          mkdir -p /tmp/godot-templates
+          unzip -q /tmp/godot-templates.tpz -d /tmp/godot-templates
+          TEMPLATE_SOURCE="$(find /tmp/godot-templates -type f -name android_debug.apk -printf '%h\n' | head -n 1)"
+          test -n "$TEMPLATE_SOURCE" || { echo 'ERROR: no se encontraron las plantillas Android'; exit 1; }
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
+          mkdir -p "$TEMPLATE_DIR"
+          cp -a "$TEMPLATE_SOURCE"/. "$TEMPLATE_DIR"/
+          test -s "$TEMPLATE_DIR/android_debug.apk"
+          test -s "$TEMPLATE_DIR/android_release.apk"
+
+      # 12. CONFIGURAR RUTAS SDK/JAVA EN EDITOR SETTINGS
+      - name: 12. Configurar rutas Android en Godot
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<SETTINGS_EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          SETTINGS_EOF
+          test -d "$ANDROID_HOME/platform-tools"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+
+      # 13. VALIDAR Y PREPARAR EL PRESET EXISTENTE. NO SE GENERA.
+      - name: 13. Validar preset Android existente
+        shell: bash
+        run: |
+          set -euo pipefail
+          PRESET="$GITHUB_WORKSPACE/export_presets.cfg"
+          test -s "$PRESET" || { echo 'ERROR: falta export_presets.cfg en la raíz del repositorio'; exit 1; }
+          grep -Fq 'name="Android"' "$PRESET" || { echo 'ERROR: no existe el preset Android'; exit 1; }
+          grep -Fq 'platform="Android"' "$PRESET" || { echo 'ERROR: el preset no apunta a Android'; exit 1; }
+          grep -Fq 'package/unique_name="com.pixelcoop.dungeon"' "$PRESET" || { echo 'ERROR: package/unique_name incorrecto'; exit 1; }
+          grep -Fq 'architectures/arm64-v8a=true' "$PRESET" || { echo 'ERROR: ARM64 no está habilitado'; exit 1; }
+          grep -Fq '__ANDROID_DEBUG_KEYSTORE__' "$PRESET" || { echo 'ERROR: falta el marcador __ANDROID_DEBUG_KEYSTORE__ en keystore/debug'; exit 1; }
+          test -s "$ANDROID_DEBUG_KEYSTORE"
+          sed -i "s|__ANDROID_DEBUG_KEYSTORE__|$ANDROID_DEBUG_KEYSTORE|g" "$PRESET"
+          echo 'Preset del repositorio validado y ruta del certificado aplicada.'
+
+      # 14. IMPORTAR PROYECTO Y GUARDAR LOG
+      - name: 14. Importar proyecto Godot
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/android
+          "$GODOT_BIN" --headless --editor --path "$GITHUB_WORKSPACE" --verbose --quit 2>&1 | tee build/android/godot-import.log
+
+      # 15. DIAGNOSTICO PREVIO: registra las rutas y la validacion de Godot.
+      # No ejecuta adb y conserva el log aunque la validacion headless falle.
+      - name: 15. Diagnosticar configuración Android
+        if: always()
+        shell: bash
+        run: |
+          set -u
+          mkdir -p build/android
+          {
+            echo "========== VERSIONES =========="
+            echo "Godot: ${GODOT_VERSION:-no definido}"
+            if [ -n "${GODOT_BIN:-}" ] && [ -x "$GODOT_BIN" ]; then "$GODOT_BIN" --version || true; else echo "Godot no está disponible"; fi
+            java -version 2>&1 || true
+            echo
+            echo "========== VARIABLES =========="
+            echo "JAVA_HOME=${JAVA_HOME:-}"
+            echo "ANDROID_HOME=${ANDROID_HOME:-}"
+            echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+            echo "ANDROID_NDK_ROOT=${ANDROID_NDK_ROOT:-}"
+            echo
+            echo "========== SDK =========="
+            for item in \
+              "$ANDROID_HOME/platform-tools/adb" \
+              "$ANDROID_HOME/platforms/android-34" \
+              "$ANDROID_HOME/build-tools/34.0.0" \
+              "${ANDROID_NDK_ROOT:-/ruta-no-configurada}"; do
+              if [ -e "$item" ]; then echo "OK: $item"; else echo "FALTA: $item"; fi
+            done
+            echo
+            echo "========== PLANTILLAS =========="
+            ls -lh "$HOME/.local/share/godot/export_templates/4.3.stable/" 2>&1 || true
+            echo
+            echo "========== EDITOR SETTINGS =========="
+            cat "$HOME/.config/godot/editor_settings-4.3.tres" 2>&1 || true
+            echo
+            echo "========== EXPORT PRESET =========="
+            cat export_presets.cfg 2>&1 || true
+            echo
+            echo "========== VALIDACION GODOT =========="
+          } > build/android/diagnostico-godot.log
+          set +e
+          if [ -n "${GODOT_BIN:-}" ] && [ -x "$GODOT_BIN" ]; then
+            "$GODOT_BIN" --headless --editor --path "$GITHUB_WORKSPACE" --verbose --quit \
+              >> build/android/diagnostico-godot.log 2>&1
+            GODOT_DIAG_STATUS=$?
+          else
+            GODOT_DIAG_STATUS=127
+            echo "No se pudo ejecutar Godot: GODOT_BIN no está configurado." >> build/android/diagnostico-godot.log
+          fi
+          set -e
+          echo "Código de salida del diagnóstico Godot: $GODOT_DIAG_STATUS" \
+            | tee -a build/android/diagnostico-godot.log
+          echo "Diagnóstico guardado en build/android/diagnostico-godot.log"
+
+      # 16. VALIDAR SDK Y EXPORTAR APK. NO SE EJECUTA ADB.
+      - name: 16. Exportar APK Android ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/android
+          test -d "$ANDROID_HOME/platform-tools"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -d "$ANDROID_HOME/platforms/android-34"
+          test -d "$ANDROID_HOME/build-tools/34.0.0"
+          test -d "$ANDROID_NDK_ROOT"
+          set +e
+          "$GODOT_BIN" --headless --path "$GITHUB_WORKSPACE" --verbose --export-debug Android build/android/PixelCoopDungeon.apk 2>&1 | tee build/android/godot-export.log
+          EXPORT_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$EXPORT_STATUS" -ne 0 ]; then
+            echo "ERROR: Godot terminó la exportación con código $EXPORT_STATUS."
+            echo "Revisa build/android/diagnostico-godot.log y build/android/godot-export.log."
+            exit "$EXPORT_STATUS"
+          fi
+          test -s build/android/PixelCoopDungeon.apk || { echo 'ERROR: Godot no generó el APK'; exit 1; }
+          ls -lh build/android/PixelCoopDungeon.apk
+
+      # 17. INSTRUCCIONES DE RECOMPILACION
+      - name: 17. Crear instrucciones de recompilación
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > BUILD-ANDROID.txt <<'BUILD_EOF'
+          PIXEL COOP DUNGEON
+          ==================
+          Motor: Godot 4.3
+          Plataforma: Android ARM64 (arm64-v8a)
+
+          Para recompilar:
+          1. Extraer el código fuente.
+          2. Instalar Godot 4.3 y sus plantillas Android 4.3.
+          3. Instalar Java 17.
+          4. Instalar Android SDK platform-tools, Android API 34,
+             Build Tools 34.0.0 y NDK 23.2.8568313.
+          5. Configurar las rutas del SDK y Java en Godot.
+          6. Abrir project.godot y exportar el preset Android.
+
+          El certificado debug de GitHub Actions es temporal.
+          Para actualizaciones instalables sobre una versión previa,
+          se debe conservar un certificado de firma permanente.
+          BUILD_EOF
+
+      # 18. RESTAURAR MARCADOR DEL PRESET Y EMPAQUETAR CODIGO FUENTE
+      - name: 18. Empaquetar código fuente completo
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          PRESET="$GITHUB_WORKSPACE/export_presets.cfg"
+          if [ -f "$PRESET" ] && [ -n "${ANDROID_DEBUG_KEYSTORE:-}" ]; then
+            sed -i "s|$ANDROID_DEBUG_KEYSTORE|__ANDROID_DEBUG_KEYSTORE__|g" "$PRESET"
+          fi
+          if [ -f project.godot ] && [ -f export_presets.cfg ]; then
+            SOURCE_ZIP="$GITHUB_WORKSPACE/build/source/PixelCoopDungeon-Full-Source.zip"
+            mkdir -p build/source
+            zip -r "$SOURCE_ZIP" . \
+              -x './.git/*' \
+              -x './.godot/*' \
+              -x './build/*'
+            test -s "$SOURCE_ZIP"
+            ls -lh "$SOURCE_ZIP"
+          else
+            echo 'No se empaqueta el código fuente: faltan archivos de proyecto.'
+          fi
+
+      # 19. PUBLICAR APK
+      - name: 19. Publicar APK Android ARM64
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pixel-Coop-Dungeon-Android-APK
+          path: build/android/PixelCoopDungeon.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      # 20. PUBLICAR CODIGO FUENTE Y LOGS
+      - name: 20. Publicar código fuente y registros
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pixel-Coop-Dungeon-Full-Source-and-Logs
+          path: |
+            build/source/PixelCoopDungeon-Full-Source.zip
+            build/android/*.log
+            build/android/diagnostico-godot.log
+            BUILD-ANDROID.txt
+          if-no-files-found: warn
+          retention-days: 90
