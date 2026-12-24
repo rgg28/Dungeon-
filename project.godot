@@ -1,0 +1,28 @@
+; Pixel Coop Dungeon
+; Godot Engine 4.3
+
+config_version=5
+
+[application]
+
+config/name="Pixel Coop Dungeon"
+config/description="Pixel Coop Dungeon - Android"
+run/main_scene="res://Main.tscn"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=704
+window/size/viewport_height=1088
+window/size/window_width_override=704
+window/size/window_height_override=1088
+window/stretch/mode="canvas_items"
+window/handheld/orientation=1
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+textures/default_filters/texture_filter=0
+environment/defaults/default_clear_color=Color(0.055, 0.055, 0.075, 1)
