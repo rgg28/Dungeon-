@@ -1,51 +1,73 @@
-name: Build Pixel Coop Dungeon Android
+name: Compilar Pixel Coop Dungeon Android
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "**.gd"
+      - "**.tscn"
+      - "**.tres"
+      - "**.godot"
+      - "scripts/**"
+      - "assets/**"
+      - "project.godot"
+      - "export_presets.cfg"
+      - ".github/workflows/**"
 
 permissions:
   contents: read
 
 jobs:
   build-android:
-    runs-on: ubuntu-latest
+    name: Exportar APK Android ARM64
+    runs-on: ubuntu-22.04
 
     env:
       GODOT_VERSION: "4.3"
-      EXPORT_NAME: "PixelDungeonCoop"
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
+      ANDROID_NDK_VERSION: "23.2.8568313"
+      JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.*/x64
 
     steps:
-      # 1. Descargar repositorio
-      - name: Checkout repositorio
+      # --------------------------------------------------
+      # 1. Descargar el repositorio
+      # --------------------------------------------------
+      - name: Descargar proyecto
         uses: actions/checkout@v4
 
-      # 2. Java
+      # --------------------------------------------------
+      # 2. Instalar Java 17
+      # --------------------------------------------------
       - name: Configurar Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # 3. Dependencias
-      - name: Instalar dependencias
+      # --------------------------------------------------
+      # 3. Instalar dependencias
+      # --------------------------------------------------
+      - name: Instalar herramientas Linux
         run: |
-          set -e
           sudo apt-get update
           sudo apt-get install -y \
-            python3 \
-            python3-pil \
             wget \
             unzip \
             zip \
-            curl \
-            file
+            python3 \
+            python3-pil \
+            ca-certificates
 
-      # 4. Android SDK
-      - name: Instalar Android Command Line Tools
+      # --------------------------------------------------
+      # 4. Instalar Android SDK Command Line Tools
+      # --------------------------------------------------
+      - name: Instalar Android SDK
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           mkdir -p "$ANDROID_HOME/cmdline-tools"
 
@@ -56,20 +78,19 @@ jobs:
           mkdir -p /tmp/android-tools
           unzip -q /tmp/android-tools.zip -d /tmp/android-tools
 
+          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
           mv /tmp/android-tools/cmdline-tools \
             "$ANDROID_HOME/cmdline-tools/latest"
 
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
-      # 5. Instalar paquetes Android
-      - name: Instalar plataformas Android
-        run: |
-          set -e
+          chmod +x "$ANDROID_HOME/cmdline-tools/latest/bin/"*
 
-          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses || true
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses \
+            >/dev/null 2>&1 || true
 
-          sdkmanager --sdk_root="$ANDROID_HOME" --install \
+          sdkmanager --sdk_root="$ANDROID_HOME" \
             "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
@@ -77,129 +98,110 @@ jobs:
             "cmake;3.10.2.4988404" \
             "ndk;23.2.8568313"
 
-      # 6. Verificar SDK
-      - name: Verificar Android SDK
+      # --------------------------------------------------
+      # 5. Configurar variables del NDK
+      # --------------------------------------------------
+      - name: Configurar NDK
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          test -f "$ANDROID_HOME/platforms/android-34/android.jar"
-          test -d "$ANDROID_HOME/build-tools/34.0.0"
-          test -d "$ANDROID_HOME/ndk/23.2.8568313"
-          test -x "$ANDROID_HOME/platform-tools/adb"
+          NDK_PATH="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+
+          if [ ! -d "$NDK_PATH" ]; then
+            echo "ERROR: No se encontró el NDK: $NDK_PATH"
+            exit 1
+          fi
+
+          echo "ANDROID_NDK_ROOT=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
 
           java -version
           sdkmanager --version
 
-          echo "Android SDK instalado correctamente"
-
-      # 7. Descargar Godot
-      - name: Descargar Godot Engine
+      # --------------------------------------------------
+      # 6. Preparar estructura y generar assets
+      # --------------------------------------------------
+      - name: Generar recursos del juego
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          mkdir -p assets
+          mkdir -p scenes
+          mkdir -p build/android
 
-          wget -q "$URL" -O /tmp/godot.zip
+          if [ ! -f scripts/generate_assets.py ]; then
+            echo "ERROR: No existe scripts/generate_assets.py"
+            exit 1
+          fi
 
-          mkdir -p /tmp/godot
-          unzip -q /tmp/godot.zip -d /tmp/godot
-
-          sudo mv \
-            "/tmp/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" \
-            /usr/local/bin/godot
-
-          sudo chmod +x /usr/local/bin/godot
-
-          godot --version
-
-      # 8. Plantillas Godot
-      - name: Descargar plantillas Android
-        run: |
-          set -e
-
-          URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
-
-          wget -q "$URL" -O /tmp/templates.tpz
-
-          mkdir -p /tmp/templates
-          unzip -q /tmp/templates.tpz -d /tmp/templates
-
-          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-
-          mkdir -p "$TEMPLATE_DIR"
-
-          cp -a /tmp/templates/templates/. "$TEMPLATE_DIR/"
-
-          test -s "$TEMPLATE_DIR/android_debug.apk"
-          test -s "$TEMPLATE_DIR/android_release.apk"
-
-          echo "Plantillas Android instaladas"
-
-      # 9. Generar recursos del juego
-      - name: Generar Assets Pixel Art
-        run: |
-          set -e
-
-          mkdir -p assets scenes scripts build
-
-          test -f scripts/generate_assets.py
+          if [ ! -f scripts/Main.gd ]; then
+            echo "ERROR: No existe scripts/Main.gd"
+            exit 1
+          fi
 
           python3 scripts/generate_assets.py
 
-          echo "Assets generados:"
-          find assets -maxdepth 2 -type f
+          REQUIRED_ASSETS=(
+            player_local.png
+            player_coop.png
+            enemy_skeleton.png
+            enemy_slime.png
+            chest.png
+            sword.png
+            floor.png
+            wall.png
+          )
 
-          test -s icon.png
-          test -s assets/floor.png
-          test -s assets/wall.png
-          test -s assets/player_local.png
-          test -s assets/player_coop.png
-          test -s assets/enemy_skeleton.png
-          test -s assets/enemy_slime.png
-          test -s assets/chest.png
-          test -s assets/sword.png
+          for asset in "${REQUIRED_ASSETS[@]}"; do
+            if [ ! -f "assets/$asset" ]; then
+              echo "ERROR: No se generó assets/$asset"
+              exit 1
+            fi
+          done
 
-      # 10. Verificar scripts
-      - name: Verificar archivos del proyecto
+          if [ ! -f icon.png ]; then
+            echo "ERROR: No se generó icon.png"
+            exit 1
+          fi
+
+      # --------------------------------------------------
+      # 7. Crear project.godot solo si no existe
+      # --------------------------------------------------
+      - name: Preparar proyecto Godot
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          test -f scripts/Main.gd
-          test -f scripts/generate_assets.py
-
-          echo "Scripts encontrados correctamente"
-
-      # 11. Configurar proyecto Godot
-      - name: Configurar Proyecto Godot
-        run: |
-          set -e
-
-          cat << 'EOF' > project.godot
+          if [ ! -f project.godot ]; then
+            cat > project.godot <<'EOF'
+          ; Engine configuration file.
           config_version=5
 
           [application]
-          config/name="PixelDungeonCoop"
+          config/name="Pixel Coop Dungeon"
           run/main_scene="res://scenes/Main.tscn"
-          config/features=PackedStringArray("4.3", "Mobile")
           config/icon="res://icon.png"
 
           [display]
-          window/size/viewport_width=720
-          window/size/viewport_height=1280
-          window/handheld/orientation=1
+          window/size/viewport_width=960
+          window/size/viewport_height=540
+          window/size/window_width_override=960
+          window/size/window_height_override=540
           window/stretch/mode="canvas_items"
-          window/stretch/aspect="expand"
-
-          [input_devices]
-          pointing/emulate_touch_from_mouse=true
 
           [rendering]
-          textures/canvas_textures/default_texture_filter=0
-          textures/vram_compression/import_etc2_astc=true
-          renderer/rendering_method="mobile"
+          renderer/rendering_method="gl_compatibility"
+          renderer/rendering_method.mobile="gl_compatibility"
+          textures/default_filters/use_nearest_mipmap_filter=false
+          textures/default_filters/texture_filter=0
           EOF
+          fi
 
-          cat << 'EOF' > scenes/Main.tscn
+          # No reemplazar una escena existente.
+          if [ ! -f scenes/Main.tscn ]; then
+            cat > scenes/Main.tscn <<'EOF'
           [gd_scene load_steps=2 format=3]
 
           [ext_resource type="Script" path="res://scripts/Main.gd" id="1_main"]
@@ -207,47 +209,119 @@ jobs:
           [node name="Main" type="Node2D"]
           script = ExtResource("1_main")
           EOF
+          fi
 
-      # 12. Keystore
-      - name: Generar Keystore Android
+          grep -q 'run/main_scene="res://scenes/Main.tscn"' project.godot || {
+            echo "ERROR: project.godot no apunta a scenes/Main.tscn"
+            exit 1
+          }
+
+      # --------------------------------------------------
+      # 8. Descargar Godot 4.3
+      # --------------------------------------------------
+      - name: Instalar Godot 4.3
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          GODOT_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
 
-      # 13. Preset Android
-      - name: Configurar Exportación Android
+          wget -q "$GODOT_URL" -O /tmp/godot.zip
+
+          mkdir -p /tmp/godot
+          unzip -q /tmp/godot.zip -d /tmp/godot
+
+          GODOT_BIN="$(find /tmp/godot -maxdepth 1 -type f -name 'Godot_v*' | head -n 1)"
+
+          if [ -z "$GODOT_BIN" ]; then
+            echo "ERROR: No se encontró el ejecutable de Godot"
+            exit 1
+          fi
+
+          sudo install -m 0755 "$GODOT_BIN" /usr/local/bin/godot
+
+          godot --version
+
+      # --------------------------------------------------
+      # 9. Instalar export templates de Godot
+      # --------------------------------------------------
+      - name: Instalar plantillas de exportación
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          cat << 'EOF' > export_presets.cfg
+          TEMPLATE_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+
+          wget -q "$TEMPLATE_URL" -O /tmp/godot_templates.tpz
+
+          mkdir -p /tmp/godot_templates
+          unzip -q /tmp/godot_templates.tpz -d /tmp/godot_templates
+
+          TEMPLATE_DEST="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+
+          mkdir -p "$TEMPLATE_DEST"
+
+          if [ ! -d /tmp/godot_templates/templates ]; then
+            echo "ERROR: No se encontró la carpeta templates"
+            exit 1
+          fi
+
+          cp -a /tmp/godot_templates/templates/. "$TEMPLATE_DEST/"
+
+          if [ ! -f "$TEMPLATE_DEST/android_debug.apk" ]; then
+            echo "ERROR: Falta android_debug.apk en las plantillas"
+            exit 1
+          fi
+
+      # --------------------------------------------------
+      # 10. Configurar rutas Android en Godot
+      # --------------------------------------------------
+      - name: Configurar Android en Godot
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$HOME/.config/godot"
+
+          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          EOF
+
+          echo "Java SDK: $JAVA_HOME"
+          echo "Android SDK: $ANDROID_HOME"
+          echo "NDK: $ANDROID_NDK_ROOT"
+
+          test -x "$JAVA_HOME/bin/java"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+
+      # --------------------------------------------------
+      # 11. Crear preset Android ARM64
+      # --------------------------------------------------
+      - name: Configurar exportación Android
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cat > export_presets.cfg <<'EOF'
           [preset.0]
 
           name="Android"
           platform="Android"
           runnable=true
-          advanced_options=false
           dedicated_server=false
           custom_features=""
           export_filter="all_resources"
           include_filter=""
           exclude_filter=""
-          export_path="build/PixelDungeonCoop.apk"
-          patches=PackedStringArray()
+          export_path="build/android/PixelCoopDungeon.apk"
           encryption_include_filters=""
           encryption_exclude_filters=""
-          seed=0
           encrypt_pck=false
           encrypt_directory=false
-          script_export_mode=2
 
           [preset.0.options]
 
@@ -255,143 +329,70 @@ jobs:
           custom_template/release=""
 
           gradle_build/use_gradle_build=false
-          gradle_build/gradle_build_directory=""
-          gradle_build/android_source_template=""
-          gradle_build/compress_native_libraries=false
-          gradle_build/export_format=0
-          gradle_build/min_sdk="24"
-          gradle_build/target_sdk="34"
 
           architectures/armeabi-v7a=false
           architectures/arm64-v8a=true
-          architectures/x86=false
-          architectures/x86_64=false
 
-          version/code=1
-          version/name="1.0"
+          keystore/debug=""
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
 
-          package/unique_name="com.pixeldungeon.coop"
-          package/name="PixelDungeonCoop"
-          package/signed=true
-          package/app_category=2
-          package/retain_data_on_uninstall=false
-          package/exclude_from_recents=false
-          package/show_in_android_tv=false
-          package/show_in_app_library=true
-          package/show_as_launcher_app=false
-
-          graphics/opengl_debug=false
-          xr_features/xr_mode=0
-
-          screen/immersive_mode=true
-          screen/support_small=true
-          screen/support_normal=true
-          screen/support_large=true
-          screen/support_xlarge=true
-
-          user_data_backup/allow=false
-          command_line/extra_args=""
-
-          apk_expansion/enable=false
-          apk_expansion/SALT=""
-          apk_expansion/public_key=""
-
-          permissions/custom_permissions=PackedStringArray()
-          permissions/internet=true
-          permissions/access_network_state=true
-          permissions/vibrate=true
-          permissions/wake_lock=true
+          keystore/release=""
+          keystore/release_user=""
+          keystore/release_password=""
           EOF
 
-      # 14. Configurar rutas SDK y Java
-      - name: Configurar Android en Godot
+          # Comprobar que no se hayan añadido opciones
+          # incompatibles con Gradle desactivado.
+          if grep -Eq 'gradle_build/(min_sdk|target_sdk)' export_presets.cfg; then
+            echo "ERROR: Min SDK o Target SDK no deben sobrescribirse sin Gradle."
+            exit 1
+          fi
+
+      # --------------------------------------------------
+      # 12. Importar y validar proyecto
+      # --------------------------------------------------
+      - name: Importar proyecto Godot
+        shell: bash
         run: |
-          set -e
-
-          mkdir -p "$HOME/.config/godot"
-
-          cat << EOF > "$HOME/.config/godot/editor_settings-4.tres"
-          [gd_resource type="EditorSettings" format=3]
-
-          [resource]
-          export/android/android_sdk_path = "$ANDROID_HOME"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          EOF
-
-          echo "SDK: $ANDROID_HOME"
-          echo "Java: $JAVA_HOME"
-
-      # 15. Importar proyecto
-      - name: Importar Proyecto Godot
-        run: |
-          set -e
+          set -euo pipefail
 
           godot --headless \
             --editor \
-            --path . \
-            --import \
+            --path "$GITHUB_WORKSPACE" \
             --quit
 
-      # 16. Comprobar compresión Android
-      - name: Verificar configuración de texturas
+      # --------------------------------------------------
+      # 13. Exportar APK
+      # --------------------------------------------------
+      - name: Compilar APK Android
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          grep -q \
-            'textures/vram_compression/import_etc2_astc=true' \
-            project.godot
-
-          echo "Compresión ETC2/ASTC habilitada"
-
-      # 17. Diagnóstico
-      - name: Diagnóstico Android
-        run: |
-          set -e
-
-          echo "Java:"
-          java -version
-
-          echo "Android SDK:"
-          ls "$ANDROID_HOME"
-
-          echo "NDK:"
-          ls "$ANDROID_HOME/ndk/23.2.8568313"
-
-          echo "Plantillas:"
-          ls -lh "$HOME/.local/share/godot/export_templates/4.3.stable"
-
-          echo "Proyecto:"
-          ls -lh project.godot export_presets.cfg
-
-      # 18. Compilar APK
-      - name: Compilar APK Android ARM64
-        run: |
-          set -e
-
-          mkdir -p build
-
-          echo "Iniciando exportación Android ARM64..."
+          mkdir -p build/android
 
           godot --headless \
+            --path "$GITHUB_WORKSPACE" \
             --verbose \
-            --path . \
-            --export-debug \
-            "Android" \
-            "build/PixelDungeonCoop.apk"
+            --export-debug "Android" \
+            "build/android/PixelCoopDungeon.apk"
 
-          test -s build/PixelDungeonCoop.apk
+          if [ ! -s build/android/PixelCoopDungeon.apk ]; then
+            echo "ERROR: No se generó el APK"
+            exit 1
+          fi
 
-          echo "APK generado correctamente"
+          echo "APK generado correctamente:"
+          ls -lh build/android/PixelCoopDungeon.apk
 
-          ls -lh build/PixelDungeonCoop.apk
-
-          file build/PixelDungeonCoop.apk
-
-      # 19. Subir APK
-      - name: Subir APK Compilado
+      # --------------------------------------------------
+      # 14. Publicar APK como artefacto
+      # --------------------------------------------------
+      - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
-          name: PixelDungeonCoop-Android-APK
-          path: build/PixelDungeonCoop.apk
+          name: Pixel-Coop-Dungeon-Android-ARM64
+          path: build/android/PixelCoopDungeon.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
